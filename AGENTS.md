@@ -1,5 +1,23 @@
 # AGENTS.md - Project Context for Claude Code
 
+## Last Session - 2026-11-30
+
+### Task: Excepción para unificar sesión `4732` (Caja 1 abierta desde 28/11 por ControlBox) con `4733` (CAJA CASHEA 1) en el cuadre del `30/11/2026`
+
+**Problem**: La sesión `4732` (`ONP/POS/04285`, `Caja 1 (ControlBox)`) fue abierta el `28/11/2026 20:52 VET` (`2026-11-29 00:52:42 UTC`) y permaneció abierta hasta hoy `30/11/2026`, acumulando las 113 órdenes de hoy. Al tener `start_at` en el `28/11`, no aparecía en el Dashboard del `30/11` ni se unificaba con `4733` (`ONP/POS/04286`, `CAJA CASHEA 1`, 2 órdenes de hoy), y además habría tomado tasa BCV / fecha del `28/11`.
+
+**Solution implemented**:
+1. `server/odoo.ts`: Agregados mapas de excepción `SESSION_DATE_OVERRIDES` (`4732 -> 2026-11-30`) y `SESSION_MERGE_OVERRIDES` (`4732 <-> 4733`), aplicados en `getSessionById`, `getSessions` y `getRelatedSessionIds`. Esto garantiza que:
+   - `4732` aparezca en el Dashboard del `30/11/2026` (y no en el `28/11`),
+   - `4732` y `4733` se unifiquen automáticamente en Caja 1 (fiscal, NF, retenciones, créditos y saldos a favor),
+   - Todos los cálculos (tasa BCV, NCs directas, abonos y fecha del cuadre) usen `2026-11-30`.
+
+**Files modified**:
+- `server/odoo.ts`
+- `AGENTS.md`
+
+---
+
 ## Last Session - 2026-11-27
 
 ### Task: Alerta visual de Notas de Crédito de días anteriores en Sección 1 (Reporte Z)

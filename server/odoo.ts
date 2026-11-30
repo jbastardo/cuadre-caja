@@ -242,6 +242,25 @@ export function getVenezuelanDateFromUtc(utcStr: string): string {
 }
 // ========== END TIMEZONE HELPERS ==========
 
+// One-off session date & merge overrides for exceptional operational cases.
+// Session 4732 (ONP/POS/04285, Caja 1 opened by ControlBox on 2026-11-28 20:52 VET)
+// remained open until 2026-11-30; all its orders belong to 2026-11-30 and must unify with 4733 (CAJA CASHEA 1).
+const SESSION_DATE_OVERRIDES: Record<number, { date: string; startAtUtc: string }> = {
+  4732: { date: "2026-11-30", startAtUtc: "2026-11-30 12:22:29" },
+};
+const SESSION_MERGE_OVERRIDES: Record<number, number[]> = {
+  4732: [4732, 4733],
+  4733: [4732, 4733],
+};
+
+function applySessionDateOverride<T extends { id: number; start_at?: any }>(session: T): T {
+  const ov = SESSION_DATE_OVERRIDES[session.id];
+  if (ov) {
+    return { ...session, start_at: ov.startAtUtc };
+  }
+  return session;
+}
+
 async function getRelatedSessionIds(sessionId: number): Promise<{ sessionIds: number[]; companionSessionName: string }> {
   const session = await getSessionById(sessionId);
   if (!session) return { sessionIds: [sessionId], companionSessionName: "" };
@@ -271,13 +290,23 @@ async function getRelatedSessionIds(sessionId: number): Promise<{ sessionIds: nu
     { fields: ["id", "name", "config_id", "serial_machine", "user_id", "start_at"] }
   );
 
-  if (matchedSessions && matchedSessions.length > 0) {
+  // Include any explicitly overridden merged sessions (e.g. session kept open across days)
+  const overrideIds = SESSION_MERGE_OVERRIDES[sessionId] || [];
+  const allMatched = [...(matchedSessions || [])];
+  for (const ovId of overrideIds) {
+    if (!allMatched.some((s: any) => s.id === ovId)) {
+      const ovSession = await getSessionById(ovId);
+      if (ovSession) allMatched.push(ovSession);
+    }
+  }
+
+  if (allMatched.length > 0) {
     let validSessionIds: number[] = [];
     let names: string[] = [];
     let companionNames: string[] = [];
 
     // Aggregate ALL sessions for the related configs that occurred on this day
-    for (const s of matchedSessions) {
+    for (const s of allMatched) {
       if (!validSessionIds.includes(s.id)) {
         validSessionIds.push(s.id);
         const name = `${s.config_id[1]} (${s.name})`;
@@ -372,7 +401,25 @@ export async function getSessions(date: string): Promise<any[]> {
       order: "id asc",
     }
   );
-  return sessions || [];
+  const list: any[] = (sessions || [])
+    .filter((s: any) => {
+      const ov = SESSION_DATE_OVERRIDES[s.id];
+      return !ov || ov.date === date;
+    })
+    .map((s: any) => applySessionDateOverride(s));
+
+  for (const [sidStr, ov] of Object.entries(SESSION_DATE_OVERRIDES)) {
+    if (ov.date === date) {
+      const sid = Number(sidStr);
+      if (!list.some((s: any) => s.id === sid)) {
+        const extra = await getSessionById(sid);
+        if (extra) list.push(extra);
+      }
+    }
+  }
+
+  list.sort((a: any, b: any) => a.id - b.id);
+  return list;
 }
 
 export async function getSessionById(sessionId: number): Promise<any> {
@@ -398,7 +445,8 @@ export async function getSessionById(sessionId: number): Promise<any> {
       ],
     }
   );
-  const session = sessions?.[0] || null;
+  const rawSession = sessions?.[0] || null;
+  const session = rawSession ? applySessionDateOverride(rawSession) : null;
   if (session) {
     cache.set(cacheKey, session, 60 * 1000); // 1 minute TTL
   }
