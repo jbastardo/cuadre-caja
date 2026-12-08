@@ -11,6 +11,16 @@ import {
   signSessionToken,
   verifyJwtFromRequest,
 } from "./auth.js";
+import {
+  buildOtpAuthUri,
+  clearPending2faCookie,
+  extractPending2faCookie,
+  generateTotpSecret,
+  setPending2faCookie,
+  signPending2faToken,
+  verifyPending2faToken,
+  verifyTotpCode,
+} from "./totp.js";
 
 // Helpers para tipado y extracción de parámetros
 function param(req: Request, name: string): string {
@@ -230,22 +240,87 @@ router.post("/api/auth/login", async (req: Request, res: Response) => {
     
     if (!user.activo) return res.status(403).json({ error: "Su cuenta está desactivada. Contacte al administrador" });
 
-    const { password, ...safeUser } = user;
-    const token = signSessionToken({
-      id: user.id,
+    // 2FA TOTP obligatorio (Google Authenticator / Authy)
+    const totpInfo = await db.getUserTotpById(user.id);
+    const pendingToken = signPending2faToken({ id: user.id, email: user.email });
+    setPending2faCookie(req, res, pendingToken);
+
+    if (totpInfo?.totpEnabled && totpInfo.totpSecret) {
+      return res.json({
+        require2faVerify: true,
+        email: user.email,
+        nombre: user.nombre,
+      });
+    }
+
+    const secret = totpInfo?.totpSecret || generateTotpSecret();
+    if (!totpInfo?.totpSecret) {
+      await db.saveUserTotp(user.id, secret, false);
+    }
+    const otpauthUri = buildOtpAuthUri("OnProtec Cuadre", user.email, secret);
+    return res.json({
+      require2faSetup: true,
       email: user.email,
       nombre: user.nombre,
-      rol: user.rol,
+      secret,
+      otpauthUri,
     });
-    setSessionCookie(req, res, token);
-    res.json(safeUser);
   } catch (err: any) {
     console.error("Login error:", err);
     res.status(500).json({ error: "Error interno del servidor. Intente más tarde" });
   }
 });
 
+router.post("/api/auth/2fa/verify", async (req: Request, res: Response) => {
+  try {
+    const code = String(req.body?.code || "").trim();
+    const pendingToken = extractPending2faCookie(req);
+    if (!pendingToken) {
+      return res.status(401).json({ error: "Sesión 2FA expirada. Inicia sesión nuevamente." });
+    }
+    const pending = verifyPending2faToken(pendingToken);
+    if (!pending) {
+      clearPending2faCookie(req, res);
+      return res.status(401).json({ error: "Sesión 2FA expirada o inválida. Inicia sesión nuevamente." });
+    }
+
+    const totpInfo = await db.getUserTotpById(pending.id);
+    if (!totpInfo || !totpInfo.activo || !totpInfo.totpSecret) {
+      clearPending2faCookie(req, res);
+      return res.status(401).json({ error: "Configuración 2FA no encontrada. Inicia sesión nuevamente." });
+    }
+
+    if (!verifyTotpCode(totpInfo.totpSecret, code)) {
+      return res.status(401).json({ error: "Código 2FA incorrecto. Verifica tu app autenticadora." });
+    }
+
+    if (!totpInfo.totpEnabled) {
+      await db.saveUserTotp(totpInfo.id, totpInfo.totpSecret, true);
+    }
+
+    clearPending2faCookie(req, res);
+    const token = signSessionToken({
+      id: totpInfo.id,
+      email: totpInfo.email,
+      nombre: totpInfo.nombre,
+      rol: totpInfo.rol,
+    });
+    setSessionCookie(req, res, token);
+    res.json({
+      id: totpInfo.id,
+      nombre: totpInfo.nombre,
+      email: totpInfo.email,
+      rol: totpInfo.rol,
+      activo: totpInfo.activo,
+    });
+  } catch (err: any) {
+    console.error("2FA verify error:", err);
+    res.status(500).json({ error: "Error al verificar código 2FA" });
+  }
+});
+
 router.post("/api/auth/logout", (req: Request, res: Response) => {
+  clearPending2faCookie(req, res);
   clearSessionCookie(req, res);
   res.json({ ok: true });
 });

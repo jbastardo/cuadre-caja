@@ -158,6 +158,53 @@ export async function getUserByEmail(email: string): Promise<User | null> {
   return rows.length > 0 ? rowToUser(rows[0]) : null;
 }
 
+let totpColumnsEnsured = false;
+export async function ensureTotpColumns(): Promise<void> {
+  if (totpColumnsEnsured) return;
+  try {
+    await pool.query(`ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS totp_secret text;`);
+    await pool.query(`ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS totp_enabled boolean NOT NULL DEFAULT false;`);
+    totpColumnsEnsured = true;
+  } catch (err: any) {
+    console.warn("[db] Aviso asegurando columnas TOTP en usuarios:", err?.message);
+  }
+}
+
+export async function getUserTotpById(id: string): Promise<{
+  id: string;
+  nombre: string;
+  email: string;
+  rol: string;
+  activo: boolean;
+  totpSecret: string | null;
+  totpEnabled: boolean;
+} | null> {
+  await ensureTotpColumns();
+  const { rows } = await pool.query(
+    "SELECT id, nombre, email, rol, activo, totp_secret, totp_enabled FROM usuarios WHERE id = $1 LIMIT 1",
+    [id]
+  );
+  if (rows.length === 0) return null;
+  const r = rows[0];
+  return {
+    id: r.id,
+    nombre: r.nombre,
+    email: r.email,
+    rol: r.rol,
+    activo: Boolean(r.activo),
+    totpSecret: r.totp_secret || null,
+    totpEnabled: Boolean(r.totp_enabled),
+  };
+}
+
+export async function saveUserTotp(id: string, secret: string, enabled: boolean): Promise<void> {
+  await ensureTotpColumns();
+  await pool.query(
+    "UPDATE usuarios SET totp_secret = $1, totp_enabled = $2 WHERE id = $3",
+    [secret, enabled, id]
+  );
+}
+
 export async function createUser(data: Omit<User, "id">): Promise<UserPublic> {
   const id = `USR-${Date.now()}`;
   const hashedPassword = await bcrypt.hash(data.password, SALT_ROUNDS);

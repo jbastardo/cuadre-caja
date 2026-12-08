@@ -1,9 +1,19 @@
 import { createContext, useContext, useState, useEffect, type ReactNode } from "react";
 import type { UserPublic } from "@shared/schema";
 
+export interface LoginStepResult {
+  require2faSetup?: boolean;
+  require2faVerify?: boolean;
+  secret?: string;
+  otpauthUri?: string;
+  email?: string;
+  nombre?: string;
+}
+
 interface AuthContextType {
   user: UserPublic | null;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string) => Promise<LoginStepResult | void>;
+  verify2fa: (code: string) => Promise<void>;
   logout: () => void;
   isLoading: boolean;
 }
@@ -39,7 +49,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => { active = false; };
   }, []);
 
-  const login = async (email: string, password: string) => {
+  const login = async (email: string, password: string): Promise<LoginStepResult | void> => {
     const res = await fetch("/api/auth/login", {
       method: "POST",
       credentials: "include",
@@ -49,6 +59,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
       throw new Error(body.error || "Error de autenticación");
+    }
+    const data = await res.json();
+    if (data?.require2faSetup || data?.require2faVerify) {
+      return data as LoginStepResult;
+    }
+    setUser(data);
+    localStorage.setItem("cuadre_user", JSON.stringify(data));
+  };
+
+  const verify2fa = async (code: string) => {
+    const res = await fetch("/api/auth/2fa/verify", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error || "Código 2FA inválido");
     }
     const userData = await res.json();
     setUser(userData);
@@ -62,7 +91,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, login, logout, isLoading }}>
+    <AuthContext.Provider value={{ user, login, verify2fa, logout, isLoading }}>
       {children}
     </AuthContext.Provider>
   );
