@@ -4,6 +4,13 @@ import * as db from "./db.js";
 import { createCuadreSchema, loginSchema } from "../shared/schema.js";
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
+import {
+  clearSessionCookie,
+  requireAdmin,
+  setSessionCookie,
+  signSessionToken,
+  verifyJwtFromRequest,
+} from "./auth.js";
 
 // Helpers para tipado y extracción de parámetros
 function param(req: Request, name: string): string {
@@ -20,46 +27,16 @@ export const router = Router();
 
 // ---- Health Check ----
 router.get("/api/health", async (_req: Request, res: Response) => {
-  const dbUrl = !!process.env.DATABASE_URL;
-  const odooUrl = process.env.ODOO_URL || "not set";
-  const odooUser = process.env.ODOO_USERNAME || "not set";
-  const odooPass = !!process.env.ODOO_PASSWORD;
-  const nodeEnv = process.env.NODE_ENV || "not set";
-
-  let dbOk = false;
-  let dbError = "";
-  try {
-    const client = await db.pool.connect();
-    const result = await client.query("SELECT COUNT(*) as cnt FROM usuarios");
-    dbOk = true;
-    client.release();
-    const userCount = result.rows[0]?.cnt || 0;
-    return res.json({
-      status: "running",
-      nodeEnv,
-      db: { connected: dbOk, users: userCount },
-      odoo: { url: odooUrl, user: odooUser, hasPassword: odooPass },
-      env: { DATABASE_URL: dbUrl }
-    });
-  } catch (err: any) {
-    dbError = err.message;
-    return res.json({
-      status: "running",
-      nodeEnv,
-      db: { connected: false, error: dbError },
-      odoo: { url: odooUrl, user: odooUser, hasPassword: odooPass },
-      env: { DATABASE_URL: dbUrl }
-    });
-  }
+  res.json({ status: "ok" });
 });
 
-// ---- Cache Management (Debug) ----
-router.post("/api/cache/invalidate", (_req: Request, res: Response) => {
+// ---- Cache Management (Admin) ----
+router.post("/api/cache/invalidate", requireAuth, requireAdmin, (_req: Request, res: Response) => {
   odoo.invalidateCaches();
   res.json({ message: "Cache invalidated", cacheStats: odoo.getCacheStats() });
 });
 
-router.get("/api/cache/stats", (_req: Request, res: Response) => {
+router.get("/api/cache/stats", requireAuth, requireAdmin, (_req: Request, res: Response) => {
   res.json({ cacheStats: odoo.getCacheStats() });
 });
 
@@ -93,21 +70,21 @@ function sanitizeBody(body: any): any {
 
 // ---- Auth Middleware ----
 function requireAuth(req: Request, res: Response, next: Function) {
-  const userEmail = req.headers['x-user-email'] as string
-    || (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : '');
-  if (!userEmail) {
+  const payload = verifyJwtFromRequest(req);
+  if (!payload) {
     return res.status(401).json({ error: "No autorizado" });
   }
-  (req as any).userEmail = userEmail;
-  
+  (req as any).userEmail = payload.email;
+  (req as any).authUser = payload;
+
   // Sanitize input
   req.body = sanitizeBody(req.body);
-  
+
   next();
 }
 
 // Temporary endpoint to add indexes (remove after use)
-router.post("/api/admin/add-indexes", requireAuth, async (_req: Request, res: Response) => {
+router.post("/api/admin/add-indexes", requireAuth, requireAdmin, async (_req: Request, res: Response) => {
   try {
     const indexes = [
       "CREATE INDEX IF NOT EXISTS idx_cuadres_fecha ON cuadres(fecha DESC)",
@@ -131,7 +108,7 @@ router.post("/api/admin/add-indexes", requireAuth, async (_req: Request, res: Re
 });
 
 // Recalculate fiscal fields for existing cuadres (fix for NCs missing from Odoo)
-router.post("/api/admin/recalculate-cuadres", requireAuth, async (req: Request, res: Response) => {
+router.post("/api/admin/recalculate-cuadres", requireAuth, requireAdmin, async (req: Request, res: Response) => {
   try {
     const { cuadreIds, fechaDesde, fechaHasta } = req.body || {};
     
@@ -254,6 +231,13 @@ router.post("/api/auth/login", async (req: Request, res: Response) => {
     if (!user.activo) return res.status(403).json({ error: "Su cuenta está desactivada. Contacte al administrador" });
 
     const { password, ...safeUser } = user;
+    const token = signSessionToken({
+      id: user.id,
+      email: user.email,
+      nombre: user.nombre,
+      rol: user.rol,
+    });
+    setSessionCookie(req, res, token);
     res.json(safeUser);
   } catch (err: any) {
     console.error("Login error:", err);
@@ -261,10 +245,25 @@ router.post("/api/auth/login", async (req: Request, res: Response) => {
   }
 });
 
+router.post("/api/auth/logout", (req: Request, res: Response) => {
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
+router.get("/api/auth/me", async (req: Request, res: Response) => {
+  const payload = verifyJwtFromRequest(req);
+  if (!payload) return res.status(401).json({ error: "No autenticado" });
+  res.json({ id: payload.id, nombre: payload.nombre, email: payload.email, rol: payload.rol, activo: true });
+});
+
 // Cambio de contraseña
-router.post("/api/auth/change-password", async (req: Request, res: Response) => {
+router.post("/api/auth/change-password", requireAuth, async (req: Request, res: Response) => {
   try {
     const { email, passwordActual, passwordNueva } = req.body;
+    const authUser = (req as any).authUser;
+    if (authUser && authUser.rol !== "admin" && authUser.email?.toLowerCase() !== String(email || "").toLowerCase()) {
+      return res.status(403).json({ error: "No autorizado para cambiar la contraseña de otro usuario" });
+    }
     if (!email || !passwordActual || !passwordNueva) {
       return res.status(400).json({ error: "Todos los campos son requeridos" });
     }
@@ -727,7 +726,7 @@ router.post("/api/cuadres/:id/reopen", requireAuth, async (req: Request, res: Re
 });
 
 // ---- Users ----
-router.get("/api/users", requireAuth, async (_req: Request, res: Response) => {
+router.get("/api/users", requireAuth, requireAdmin, async (_req: Request, res: Response) => {
   try {
     const users = await db.getUsers();
     res.json(users);
@@ -910,7 +909,7 @@ router.get("/api/cuentas/filtros", requireAuth, async (_req: Request, res: Respo
 });
 
 // Debug endpoint: credit sales with raw Odoo payment data
-router.get("/api/debug/credit-sales/:id", requireAuth, async (req: Request, res: Response) => {
+router.get("/api/debug/credit-sales/:id", requireAuth, requireAdmin, async (req: Request, res: Response) => {
   try {
     const data = await odoo.getCreditSalesDebug(Number(param(req, "id")));
     res.json(data);
@@ -920,7 +919,7 @@ router.get("/api/debug/credit-sales/:id", requireAuth, async (req: Request, res:
 });
 
 // Debug endpoint: fiscal summary with full invoice details for discrepancy diagnosis
-router.get("/api/debug/fiscal-summary/:id", requireAuth, async (req: Request, res: Response) => {
+router.get("/api/debug/fiscal-summary/:id", requireAuth, requireAdmin, async (req: Request, res: Response) => {
   try {
     const data = await odoo.debugFiscalSummary(Number(param(req, "id")));
     res.json(data);
@@ -930,7 +929,7 @@ router.get("/api/debug/fiscal-summary/:id", requireAuth, async (req: Request, re
 });
 
 // Debug endpoint: raw account.payment data for a specific reference
-router.get("/api/debug/pagos-ref", requireAuth, async (req: Request, res: Response) => {
+router.get("/api/debug/pagos-ref", requireAuth, requireAdmin, async (req: Request, res: Response) => {
   try {
     const ref = query(req, "ref") || "";
     const date = query(req, "date") || "";
@@ -944,7 +943,7 @@ router.get("/api/debug/pagos-ref", requireAuth, async (req: Request, res: Respon
 });
 
 // Debug endpoint: inspeccionar un pago específico por nombre
-router.get("/api/debug/pago", requireAuth, async (req: Request, res: Response) => {
+router.get("/api/debug/pago", requireAuth, requireAdmin, async (req: Request, res: Response) => {
   try {
     const nombre = query(req, "nombre") || "BANBS/2026/0832";
     const pago = await odoo.debugPago(nombre);

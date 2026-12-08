@@ -18,6 +18,7 @@ export async function apiRequest(path: string, options?: RequestInit): Promise<R
   }
   const res = await fetch(path, {
     ...options,
+    credentials: options?.credentials || "include",
     headers,
   });
   if (!res.ok) {

@@ -15,18 +15,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    const stored = localStorage.getItem("cuadre_user");
-    if (stored) {
-      try {
-        setUser(JSON.parse(stored));
-      } catch {}
-    }
-    setIsLoading(false);
+    let active = true;
+    fetch("/api/auth/me", { credentials: "include" })
+      .then(async (res) => {
+        if (!res.ok) {
+          localStorage.removeItem("cuadre_user");
+          if (active) setUser(null);
+          return;
+        }
+        const u = await res.json();
+        if (active && u?.email) {
+          setUser(u);
+          localStorage.setItem("cuadre_user", JSON.stringify(u));
+        }
+      })
+      .catch(() => {
+        localStorage.removeItem("cuadre_user");
+        if (active) setUser(null);
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+    return () => { active = false; };
   }, []);
 
   const login = async (email: string, password: string) => {
     const res = await fetch("/api/auth/login", {
       method: "POST",
+      credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
     });
@@ -40,6 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = () => {
+    fetch("/api/auth/logout", { method: "POST", credentials: "include" }).catch(() => {});
     setUser(null);
     localStorage.removeItem("cuadre_user");
   };

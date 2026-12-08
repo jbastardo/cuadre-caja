@@ -12,21 +12,12 @@ import UserManagement from "@/pages/UserManagement";
 import Cuentas from "@/pages/Cuentas";
 import { Toaster } from "@/components/ui/toaster";
 
-// Global fetch interceptor: add auth headers + handle 401 globally
+// Global fetch interceptor: include credentials + handle 401 globally
 const originalFetch = window.fetch;
 window.fetch = function(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
-  if (url.startsWith('/api') && !url.startsWith('/api/auth/')) {
-    try {
-      const userStr = localStorage.getItem('cuadre_user');
-      const user = userStr ? JSON.parse(userStr) : null;
-      if (user?.email) {
-        const headers = new Headers(init?.headers);
-        headers.set('x-user-email', user.email);
-        headers.set('authorization', `Bearer ${user.email}`);
-        init = { ...init, headers };
-      }
-    } catch {}
+  if (url.startsWith('/api')) {
+    init = { ...init, credentials: init?.credentials || 'include' };
   }
   return originalFetch(input, init).then(res => {
     if (res.status === 401 && !url.startsWith('/api/auth/')) {
