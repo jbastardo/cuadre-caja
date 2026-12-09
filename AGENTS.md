@@ -1,5 +1,22 @@
 # AGENTS.md - Project Context for Claude Code
 
+## Last Session - 2026-12-09
+
+### Task: Restaurar endpoints `POST /api/users` y `PUT /api/users/:id` para Gestión de Usuarios y búsqueda de email insensible a mayúsculas
+
+**Problem**: En la pantalla de Gestión de Usuarios (`UserManagement.tsx`), los administradores (ej. Nataly Díaz) podían listar usuarios (`GET /api/users`), pero al intentar editar la contraseña/datos de un usuario (`PUT /api/users/:id`) o crear un nuevo usuario (`POST /api/users`), la operación fallaba porque ambos endpoints faltaban en `server/routes.ts` (a pesar de que `db.createUser` y `db.updateUser` ya existían en `server/db.ts`). Además, `db.getUserByEmail` comparaba el email de forma sensible a mayúsculas (`WHERE email = $1`).
+
+**Solution implemented**:
+1. `server/routes.ts`: Agregados los endpoints `POST /api/users` y `PUT /api/users/:id` protegidos con `requireAuth, requireAdmin`, con validación de nombre/email/rol/contraseña, verificación de duplicados (`409`), hashing bcrypt vía `db.createUser`/`db.updateUser`, y soporte opcional `reset2fa`.
+2. `server/db.ts`: Actualizado `getUserByEmail` a `WHERE LOWER(email) = LOWER($1)` con `.trim()`.
+
+**Files modified**:
+- `server/routes.ts`
+- `server/db.ts`
+- `AGENTS.md`
+
+---
+
 ## Last Session - 2026-11-30
 
 ### Task: Excepción para unificar sesión `4732` (Caja 1 abierta desde 28/11 por ControlBox) con `4733` (CAJA CASHEA 1) en el cuadre del `30/11/2026`

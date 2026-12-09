@@ -154,7 +154,7 @@ export async function getUsers(): Promise<UserPublic[]> {
 }
 
 export async function getUserByEmail(email: string): Promise<User | null> {
-  const { rows } = await pool.query("SELECT * FROM usuarios WHERE email = $1", [email]);
+  const { rows } = await pool.query("SELECT * FROM usuarios WHERE LOWER(email) = LOWER($1)", [email.trim()]);
   return rows.length > 0 ? rowToUser(rows[0]) : null;
 }
 

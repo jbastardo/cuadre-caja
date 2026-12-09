@@ -810,6 +810,102 @@ router.get("/api/users", requireAuth, requireAdmin, async (_req: Request, res: R
   }
 });
 
+router.post("/api/users", requireAuth, requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const nombre = sanitizeString(String(req.body?.nombre || ""));
+    const email = sanitizeString(String(req.body?.email || "")).toLowerCase();
+    const password = String(req.body?.password || "");
+    const rol = String(req.body?.rol || "cajero") as "cajero" | "supervisor" | "admin";
+    const activo = req.body?.activo !== undefined ? Boolean(req.body.activo) : true;
+
+    if (!nombre || !email || !password) {
+      return res.status(400).json({ error: "Nombre, email y contraseña son requeridos" });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: "Email inválido" });
+    }
+    if (password.length < 4) {
+      return res.status(400).json({ error: "La contraseña debe tener al menos 4 caracteres" });
+    }
+    if (!["cajero", "supervisor", "admin"].includes(rol)) {
+      return res.status(400).json({ error: "Rol inválido" });
+    }
+
+    const existing = await db.getUserByEmail(email);
+    if (existing) {
+      return res.status(409).json({ error: "Ya existe un usuario registrado con ese email" });
+    }
+
+    const created = await db.createUser({ nombre, email, password, rol, activo });
+    res.status(201).json(created);
+  } catch (err: any) {
+    console.error("Create user error:", err);
+    res.status(500).json({ error: err?.message || "Error al crear usuario" });
+  }
+});
+
+router.put("/api/users/:id", requireAuth, requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const id = param(req, "id");
+    if (!id) return res.status(400).json({ error: "ID de usuario requerido" });
+
+    const updateData: Record<string, any> = {};
+    if (req.body?.nombre !== undefined) {
+      const nombre = sanitizeString(String(req.body.nombre));
+      if (!nombre) return res.status(400).json({ error: "El nombre no puede estar vacío" });
+      updateData.nombre = nombre;
+    }
+    if (req.body?.email !== undefined) {
+      const email = sanitizeString(String(req.body.email)).toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ error: "Email inválido" });
+      }
+      const existing = await db.getUserByEmail(email);
+      if (existing && existing.id !== id) {
+        return res.status(409).json({ error: "Ya existe otro usuario con ese email" });
+      }
+      updateData.email = email;
+    }
+    if (req.body?.password !== undefined && String(req.body.password) !== "") {
+      const password = String(req.body.password);
+      if (password.length < 4) {
+        return res.status(400).json({ error: "La contraseña debe tener al menos 4 caracteres" });
+      }
+      updateData.password = password;
+    }
+    if (req.body?.rol !== undefined) {
+      const rol = String(req.body.rol);
+      if (!["cajero", "supervisor", "admin"].includes(rol)) {
+        return res.status(400).json({ error: "Rol inválido" });
+      }
+      updateData.rol = rol;
+    }
+    if (req.body?.activo !== undefined) {
+      updateData.activo = Boolean(req.body.activo);
+    }
+
+    if (req.body?.reset2fa === true) {
+      await db.saveUserTotp(id, "", false);
+    }
+
+    if (Object.keys(updateData).length === 0) {
+      if (req.body?.reset2fa === true) {
+        return res.json({ ok: true, id });
+      }
+      return res.status(400).json({ error: "No hay campos para actualizar" });
+    }
+
+    const updated = await db.updateUser(id, updateData);
+    if (!updated) {
+      return res.status(404).json({ error: "Usuario no encontrado" });
+    }
+    res.json(updated);
+  } catch (err: any) {
+    console.error("Update user error:", err);
+    res.status(500).json({ error: err?.message || "Error al actualizar usuario" });
+  }
+});
+
 // ---- CxC/CxP ----
 const abonosStore: Map<string, any[]> = new Map();
 
